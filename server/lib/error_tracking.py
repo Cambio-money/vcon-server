@@ -48,6 +48,9 @@ def _scrub_event(event, hint):
         safe_event["logentry"] = {"message": WORKER_FAILURE_MESSAGE}
         safe_event["extra"] = {key: getattr(record, key) for key in WORKER_FAILURE_FIELDS if hasattr(record, key)}
         safe_event["fingerprint"] = [WORKER_FAILURE_MESSAGE, record.phase, record.error_type]
+        if frames := safe_event["extra"].get("frames"):
+            origin = frames[-1]
+            safe_event["fingerprint"].extend([origin["module"] or "<unknown>", origin["function"]])
     elif "exception" in event:
         safe_values = []
         for exception in event["exception"]["values"]:

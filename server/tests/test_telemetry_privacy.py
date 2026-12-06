@@ -52,6 +52,7 @@ class SearchRedis:
             "tel:" + TEL: {MATCH_ID, OTHER_ID},
             "mailto:" + EMAIL: {MATCH_ID},
             "name:" + NAME: {MATCH_ID, OTHER_ID},
+            "name:stale": {MATCH_ID, PRIVATE_ERROR},
         }.get(key, set())
 
 
@@ -71,6 +72,16 @@ class SearchRedis:
         ({"name": ""}, False, 200, ["name"], [], [], 0, None),
         ({"name": "unknown"}, False, 200, ["name"], ["name:unknown"], [], 0, None),
         ({}, False, 400, [], [], {"detail": "At least one search parameter must be provided"}, None, None),
+        (
+            {"name": "stale"},
+            False,
+            500,
+            ["name"],
+            ["name:stale"],
+            {"detail": "An error occurred during the search"},
+            None,
+            "ValueError",
+        ),
         (
             {"tel": TEL, "mailto": EMAIL, "name": NAME},
             True,
@@ -113,6 +124,7 @@ def test_search_telemetry(monkeypatch, caplog, params, fail, status, fields, loo
     output = _formatted(
         record, ("request_id", "search_fields", "result_count", "status_code", "duration_ms", "error_type")
     )
+    output += caplog.text
     assert not any(value in output for value in (TEL, EMAIL, NAME, MATCH_ID, OTHER_ID, PRIVATE_ERROR, "Traceback"))
 
 
@@ -204,6 +216,36 @@ def test_worker_failure_has_safe_context_and_preserves_dlq(monkeypatch, caplog, 
     assert not any(value in log_text for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "Traceback"))
 
 
+@pytest.mark.parametrize("bad_date", [True, False], ids=["invalid-dialog-date", "mongo-write-failure"])
+def test_mongo_save_propagates_failures_without_raw_logs(monkeypatch, caplog, bad_date):
+    from storage import mongo
+
+    writes = []
+    write_error = RuntimeError(PRIVATE_ERROR)
+    date = "2024-01-02T03:04:05.000Z"
+    vcon = SimpleNamespace(
+        uuid=MATCH_ID,
+        to_dict=lambda: {"created_at": date, "dialog": [{"start": PRIVATE_ERROR if bad_date else date}]},
+    )
+
+    def update_one(*args, **kwargs):
+        writes.append(args)
+        raise write_error
+
+    client = {"conserver": {"vcons": SimpleNamespace(update_one=update_one)}}
+    monkeypatch.setattr(mongo.pymongo, "MongoClient", lambda _url: client)
+    monkeypatch.setattr(mongo, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon))
+    caplog.set_level(logging.INFO, logger=mongo.__name__)
+
+    with pytest.raises(ValueError if bad_date else RuntimeError) as raised:
+        mongo.save(MATCH_ID)
+
+    assert len(writes) == (0 if bad_date else 1)
+    if not bad_date:
+        assert raised.value is write_error
+    assert not any(value in caplog.text for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "Traceback"))
+
+
 def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatch):
     from lib import error_tracking
 
@@ -223,6 +265,12 @@ def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatc
     original_init = sentry_sdk.init
     monkeypatch.setattr(sentry_sdk, "init", partial(original_init, **options))
 
+    def fail_link():
+        raise RuntimeError(PRIVATE_ERROR)
+
+    def fail_other_link():
+        raise RuntimeError(PRIVATE_ERROR)
+
     scope = sentry_sdk.get_global_scope()
     previous_client = scope.client
     error_tracking.init_sentry()
@@ -230,28 +278,38 @@ def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatc
         assert sentry_sdk.get_client().options["traces_sample_rate"] == 0
         sentry_sdk.add_breadcrumb(message=PRIVATE_ERROR, data={"body": PRIVATE_ERROR})
         logger = logging.getLogger("test.sentry-privacy")
-        try:
-            raise RuntimeError(PRIVATE_ERROR)
-        except RuntimeError as exc:
-            sentry_sdk.capture_exception(exc)
-            logger.error(
-                error_tracking.WORKER_FAILURE_MESSAGE,
-                extra={
-                    "phase": "link",
-                    "error_type": type(exc).__name__,
-                    "frames": error_tracking.exception_frames(exc),
-                },
-            )
+        for fail in (fail_link, fail_other_link):
+            try:
+                fail()
+            except RuntimeError as exc:
+                if fail is fail_link:
+                    sentry_sdk.capture_exception(exc)
+                logger.error(
+                    error_tracking.WORKER_FAILURE_MESSAGE,
+                    extra={
+                        "phase": "link",
+                        "error_type": type(exc).__name__,
+                        "frames": error_tracking.exception_frames(exc),
+                    },
+                )
         logger.error("Upstream error: %s", PRIVATE_ERROR, extra={"response": PRIVATE_ERROR})
     finally:
         scope.client.close()
         scope.set_client(previous_client)
 
-    exception, worker, dependency = delivered
+    exception, worker, other_worker, dependency = delivered
     frame = exception["exception"]["values"][0]["stacktrace"]["frames"][-1]
-    assert frame["function"] == "test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb"
+    assert frame["function"] == "fail_link"
     assert worker["extra"]["error_type"] == "RuntimeError"
     assert worker["extra"]["phase"] == "link"
+    assert worker["fingerprint"] == [
+        error_tracking.WORKER_FAILURE_MESSAGE,
+        "link",
+        "RuntimeError",
+        __name__,
+        "fail_link",
+    ]
+    assert other_worker["fingerprint"] == [*worker["fingerprint"][:-1], "fail_other_link"]
     assert dependency["logger"] == "test.sentry-privacy"
     output = json.dumps(delivered)
     assert not any(value in output for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "breadcrumbs", '"vars"'))

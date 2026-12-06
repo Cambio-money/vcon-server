@@ -260,11 +260,9 @@ async def search_vcons(
             matches = []
             for field, term in terms:
                 if term:
-                    uuids = await redis_async.smembers("{}:{}".format(field, term))
-                    matches.append({"vcon:{}".format(uuid) for uuid in uuids})
+                    matches.append(await redis_async.smembers("{}:{}".format(field, term)))
 
-            keys = set.intersection(*matches) if matches else set()
-            results = [key.split(":")[1] for key in keys]
+            results = [UUID(value) for value in set.intersection(*matches)] if matches else []
             result_count = len(results)
             status_code = 200
             return results
