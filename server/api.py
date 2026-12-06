@@ -2,8 +2,9 @@ import datetime
 import logging
 import os
 import traceback
+from time import perf_counter
 from typing import Dict, List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Security
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +32,20 @@ from storage.base import Storage
 
 logger = init_logger(__name__)
 logger.setLevel(logging.INFO)
+
+
+class _SearchAccessLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn's access log receives the path with its query string as the third argument.
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path, separator, _ = args[2].partition("?")
+            if separator and path.rstrip("/").endswith("/vcons/search"):
+                record.args = (*args[:2], path, *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_SearchAccessLogFilter())
 
 logger.info("Api starting up")
 
@@ -228,62 +243,48 @@ async def search_vcons(
     mailto: Optional[str] = Query(None, description="Email address to search for"),
     name: Optional[str] = Query(None, description="Name of the party to search for"),
 ):
-    if tel is None and mailto is None and name is None:
-        raise HTTPException(status_code=400, detail="At least one search parameter must be provided")
+    started = perf_counter()
+    request_id = uuid4().hex
+    terms = (("tel", tel), ("mailto", mailto), ("name", name))
+    search_fields = [field for field, term in terms if term is not None]
+    status_code = None
+    result_count = None
+    error_type = None
 
     try:
-        tel_keys = set()
-        mailto_keys = set()
-        name_keys = set()
-        search_terms = 0
+        if not search_fields:
+            status_code = 400
+            raise HTTPException(status_code=400, detail="At least one search parameter must be provided")
 
-        if tel:
-            search_terms += 1
-            tel_key = f"tel:{tel}"
-            uuids = await redis_async.smembers(tel_key)
-            tel_keys.update(f"vcon:{uuid}" for uuid in uuids)
+        try:
+            matches = []
+            for field, term in terms:
+                if term:
+                    uuids = await redis_async.smembers("{}:{}".format(field, term))
+                    matches.append({"vcon:{}".format(uuid) for uuid in uuids})
 
-        if mailto:
-            search_terms += 1
-            mailto_key = f"mailto:{mailto}"
-            uuids = await redis_async.smembers(mailto_key)
-            mailto_keys.update(f"vcon:{uuid}" for uuid in uuids)
-
-        if name:
-            search_terms += 1
-            name_key = f"name:{name}"
-            uuids = await redis_async.smembers(name_key)
-            name_keys.update(f"vcon:{uuid}" for uuid in uuids)
-
-        if search_terms > 1:
-            logger.info(f"Search terms: {tel}, {mailto}, {name}")
-            named_sets = []
-            if name:
-                logger.info("Name set: " + str(name_keys))
-                named_sets.append(name_keys)
-            if tel:
-                logger.info("Tel set: " + str(tel_keys))
-                named_sets.append(tel_keys)
-            if mailto:
-                logger.info("Mailto set: " + str(mailto_keys))
-                named_sets.append(mailto_keys)
-
-            logger.info(f"Named sets: {named_sets}")
-
-            keys = set.intersection(*named_sets)
-            logger.info(f"Keys: {keys}")
-
-        else:
-            keys = tel_keys | mailto_keys | name_keys
-
-        if not keys:
-            return []
-
-        return [key.split(":")[1] for key in keys]
-
-    except Exception as e:
-        logger.error("Error in search_vcons: %s", str(e))
-        raise HTTPException(status_code=500, detail="An error occurred during the search")
+            keys = set.intersection(*matches) if matches else set()
+            results = [key.split(":")[1] for key in keys]
+            result_count = len(results)
+            status_code = 200
+            return results
+        except Exception as exc:
+            status_code = 500
+            error_type = type(exc).__name__
+            raise HTTPException(status_code=500, detail="An error occurred during the search") from None
+    finally:
+        logger.log(
+            logging.ERROR if status_code == 500 else logging.INFO,
+            "vCon search completed",
+            extra={
+                "request_id": request_id,
+                "search_fields": search_fields,
+                "result_count": result_count,
+                "status_code": status_code,
+                "duration_ms": round((perf_counter() - started) * 1000, 3),
+                "error_type": error_type,
+            },
+        )
 
 
 @api_router.post(

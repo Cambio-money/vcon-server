@@ -7,9 +7,10 @@ import redis_mgr
 # )
 from lib.logging_utils import init_logger
 from lib.metrics import init_metrics, stats_gauge, stats_count
-from lib.error_tracking import init_error_tracker
+from lib.error_tracking import WORKER_FAILURE_MESSAGE, exception_frames, init_error_tracker
 import signal
 from typing import List, TypedDict, Optional
+from uuid import UUID
 from dlq_utils import get_ingress_list_dlq_name
 from config import get_config
 from storage.base import Storage
@@ -54,35 +55,55 @@ imported_modules = {}
 r = redis_mgr.get_client()
 
 
+def _log_vcon_id(value: str) -> str | None:
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _log_failure(exc: Exception, phase: str, **context):
+    logger.error(
+        WORKER_FAILURE_MESSAGE,
+        extra={"phase": phase, "error_type": type(exc).__name__, "frames": exception_frames(exc), **context},
+    )
+
+
 class VconChainRequest:
     vcon_id: str
     chain_details: ChainConfig
 
     def __init__(self, chain_details: ChainConfig, vcon_id: str):
         self.vcon_id = vcon_id
+        self.log_vcon_id = _log_vcon_id(vcon_id)
         self.chain_details = chain_details
+        self.phase = "process"
+        self.component = None
 
     def process(self):
         vcon_started = time.time()
-        logger.info("Started processing vCon %s", self.vcon_id)
+        logger.info("Started processing vCon %s", self.log_vcon_id)
 
         for link_name in self.chain_details["links"]:
+            self.phase, self.component = "link", link_name
             should_continue_chain = self._process_link(link_name)
             if not should_continue_chain:
                 logger.info(
                     "Link %s did not want to forward vCon %s. Ending chain",
                     link_name,
-                    self.vcon_id,
+                    self.log_vcon_id,
                 )
                 break
+        self.phase, self.component = "wrap_up", None
         self._wrap_up()
         vcon_processing_time = round(time.time() - vcon_started, 3)
         logger.info(
-            "Finsihed processing vCon %s in %s seconds",
-            self.vcon_id,
+            "Finished processing vCon %s in %s seconds",
+            self.log_vcon_id,
             vcon_processing_time,
             extra={"vcon_processing_time": vcon_processing_time},
         )
+        self.phase = "metrics"
         stats_gauge("conserver.main_loop.vcon_processing_time", vcon_processing_time)
         stats_count("conserver.main_loop.count_vcons_processed")
 
@@ -90,26 +111,25 @@ class VconChainRequest:
         # If the module wants to forward the vCon, check if it is the last link in the chain
         # If it is, then we need to put it in the outbound queue
         for egress_list in self.chain_details.get("egress_lists", []):
+            self.phase, self.component = "egress", egress_list
             r.lpush(egress_list, self.vcon_id)
 
         for storage_name in self.chain_details.get("storages", []):
+            self.phase, self.component = "storage", storage_name
             self._process_storage(storage_name)
 
+        self.phase, self.component = "wrap_up", None
         logger.info(
             "Finished wrap_up of chain %s for vCon: %s",
             self.chain_details["name"],
-            self.vcon_id,
+            self.log_vcon_id,
         )
 
     def _process_storage(self, storage_name):
-        try:
-            Storage(storage_name).save(self.vcon_id)
-        except Exception as e:
-            logger.error("Error saving vCon %s to storage %s: %s", self.vcon_id, storage_name, e)
-            raise e
+        Storage(storage_name).save(self.vcon_id)
 
     def _process_link(self, link_name):
-        logger.info("Started processing link %s for vCon: %s", link_name, self.vcon_id)
+        logger.info("Started processing link %s for vCon: %s", link_name, self.log_vcon_id)
         link = config["links"][link_name]
 
         module_name = link["module"]
@@ -121,7 +141,7 @@ class VconChainRequest:
             "Running link %s module %s for vCon: %s",
             link_name,
             module_name,
-            self.vcon_id,
+            self.log_vcon_id,
         )
         started = time.time()
         should_continue_chain = module.run(self.vcon_id, link_name, options)
@@ -130,7 +150,7 @@ class VconChainRequest:
             "Finished link %s module %s for vCon: %s in %s seconds.",
             link_name,
             module_name,
-            self.vcon_id,
+            self.log_vcon_id,
             round(time.time() - started, 3),
             extra={"link_processing_time": link_processing_time},
         )
@@ -158,8 +178,8 @@ def main():
         try:
             logger.info("Importing module %s from %s", module_name, module_path)
             imported_modules[module_name] = importlib.import_module(module_path)
-        except Exception as e:
-            logger.error("Error importing module %s from %s: %s", module_name, module_path, e)
+        except Exception as exc:
+            _log_failure(exc, "import", component=module_name)
     follower.start_followers()
 
     while not shutdown_requested:
@@ -182,12 +202,15 @@ def main():
         vcon_chain_request = VconChainRequest(chain_details, vcon_id)
         try:
             vcon_chain_request.process()
-        except Exception as e:
-            logger.error(
-                "Error processing vCon %s: %s. Moving it to the Dead Letter Queue.",
-                vcon_id,
-                e,
-                exc_info=True,
+        except Exception as exc:
+            _log_failure(
+                exc,
+                vcon_chain_request.phase,
+                chain=chain_details["name"],
+                ingress_list=ingress_list,
+                vcon_id=vcon_chain_request.log_vcon_id,
+                component=vcon_chain_request.component,
+                action="dlq",
             )
             r.lpush(get_ingress_list_dlq_name(ingress_list), vcon_id)
 
