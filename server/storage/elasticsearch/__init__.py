@@ -1,3 +1,4 @@
+from lib.error_tracking import exception_frames
 from lib.logging_utils import init_logger
 from server.lib.vcon_redis import VconRedis
 import logging
@@ -34,7 +35,15 @@ def do_vcon_parts_indexing(
             document=new_part,
         )
     except Exception as e:
-        logger.error(f"Elasticsearch storage plugin: failed to insert: {new_part}, error: {e} ", exc_info=True)
+        frames = exception_frames(e)
+        logger.error(
+            "Elasticsearch storage plugin: failed to index part",
+            extra={
+                "operation": "index_part",
+                "error_type": type(e).__name__,
+                "location": frames[-1] if frames else None,
+            },
+        )
 
 
 def save(
@@ -127,5 +136,13 @@ def save(
                 common_attributes=common_attributes,
             )
     except Exception as e:
-        logger.error(f"Elasticsearch storage plugin: failed to insert vCon: {vcon_uuid}, error: {e} ", exc_info=True)
+        frames = exception_frames(e)
+        logger.error(
+            "Elasticsearch storage plugin: failed to index save",
+            extra={
+                "operation": "index_save",
+                "error_type": type(e).__name__,
+                "location": frames[-1] if frames else None,
+            },
+        )
         raise e

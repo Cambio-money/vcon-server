@@ -31,44 +31,40 @@ def save(
     vcon_uuid,
     opts=default_options
 ):
-    logger.info("Starting the spaceandtime storage for vCon: %s", vcon_uuid)
-    try:
-        vcon_redis = VconRedis()
+    logger.info("Starting the spaceandtime storage")
+    vcon_redis = VconRedis()
 
-        # GET VCON, EITHER REAL FROM REDIS OR FOR TESTING
-        if vcon_uuid == 'test': # generate a test record:
-            vcon = {"uuid": uuid6.uuid6(), 
-                    "vcon": "test", 
-                    "created_at": datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 
-                    "subject": "test", 
-                    "vcon_json": json.dumps(opts) }
-        else: 
-            vcon = vcon_redis.get_vcon(vcon_uuid)
+    # GET VCON, EITHER REAL FROM REDIS OR FOR TESTING
+    if vcon_uuid == 'test': # generate a test record:
+        vcon = {"uuid": uuid6.uuid6(),
+                "vcon": "test",
+                "created_at": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                "subject": "test",
+                "vcon_json": json.dumps(opts) }
+    else:
+        vcon = vcon_redis.get_vcon(vcon_uuid)
 
-        # ENSURE CONNECTION TO SPACE AND TIME IS STILL VALID:
-        if sxt.user.access_expired: 
-            success, response = sxt.authenticate()
-            if not success: raise Exception(response)
+    # ENSURE CONNECTION TO SPACE AND TIME IS STILL VALID:
+    if sxt.user.access_expired:
+        success, response = sxt.authenticate()
+        if not success: raise Exception(response)
 
-        tbl = SXTTable(name=SXT_VCON_TABLENAME, SpaceAndTime_parent=sxt) # inherit user/logging/etc. from sxt object
-        tbl.biscuits.append(SXT_VCON_TABLE_WRITE_BISCUIT)
+    tbl = SXTTable(name=SXT_VCON_TABLENAME, SpaceAndTime_parent=sxt) # inherit user/logging/etc. from sxt object
+    tbl.biscuits.append(SXT_VCON_TABLE_WRITE_BISCUIT)
 
-        # MAKE SURE VCON IS WELL FORMED:
-        for col in vcon.keys():
-            if col.upper() not in tbl.columns.keys():
-                raise Exception(f"VCON object doesn't have a corresponding column in table:{SXT_VCON_TABLENAME}, column:{str(col).upper()}")
-            
-        # INSERT ROW INTO SPACE AND TIME
-        success, response = tbl.insert.list_of_dicts(list_of_dicts=[dict(vcon)]) # this can insert many rows, if more efficient
+    # MAKE SURE VCON IS WELL FORMED:
+    for col in vcon.keys():
+        if col.upper() not in tbl.columns.keys():
+            raise Exception(f"VCON object doesn't have a corresponding column in table:{SXT_VCON_TABLENAME}, column:{str(col).upper()}")
 
-        # LOG RESULTS:
-        if success: logger.info("Finished the spaceandtime storage for vCon: %s", vcon_uuid)
-        else: raise Exception(response)
+    # INSERT ROW INTO SPACE AND TIME
+    success, response = tbl.insert.list_of_dicts(list_of_dicts=[dict(vcon)]) # this can insert many rows, if more efficient
 
-        return vcon['uuid']
-            
-    except Exception as e:
-        logger.error(f"spaceandtime storage plugin: failed to insert vCon: {vcon_uuid}, error: {e} ")
+    # LOG RESULTS:
+    if success: logger.info("Finished the spaceandtime storage")
+    else: raise Exception(response)
+
+    return vcon['uuid']
 
 
 
@@ -76,7 +72,7 @@ def get(
     vcon_uuid,
     opts=default_options,
 ):
-    logger.info("Starting the spaceandtime storage get for vCon: %s", vcon_uuid)
+    logger.info("Starting the spaceandtime storage get")
     try:
 
         # CONNECT TO SPACE AND TIME
@@ -93,10 +89,8 @@ def get(
         # looks like the postgres plugin returns only the 'vcon_json' column, so we will too:
         return None if response == [] else json.loads(response[0]['VCON_JSON'])
     
-    except Exception as e:
-        logger.error(
-            f"Postgres storage plugin: failed to get vCon: {vcon_uuid}, error: {e} "
-        )
+    except Exception:
+        logger.error("spaceandtime storage plugin: failed to get vCon")
 
 
 

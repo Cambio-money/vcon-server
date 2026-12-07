@@ -19,20 +19,18 @@ def log_metrics(func):
     def wrapper(self, vcon_id):
         started = time.time()
         logger.info(
-            "Running storage %s module %s %s for vCon: %s",
+            "Running storage %s module %s %s",
             self.storage_name,
             self.module_name,
             func.__name__,
-            vcon_id,
         )
         result = func(self, vcon_id)
         storage_processing_time = round(time.time() - started, 3)
         logger.info(
-            "Finished storage %s module %s %s for vCon: %s in %s seconds.",
+            "Finished storage %s module %s %s in %s seconds.",
             self.storage_name,
             self.module_name,
             func.__name__,
-            vcon_id,
             storage_processing_time,
             extra={"storage_processing_time": storage_processing_time},
         )

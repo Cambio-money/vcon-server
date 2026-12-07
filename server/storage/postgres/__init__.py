@@ -17,7 +17,7 @@ def save(
     vcon_uuid,
     opts=default_options,
 ):
-    logger.info("Starting the Postgres storage for vCon: %s", vcon_uuid)
+    logger.info("Starting the Postgres storage")
     try:
         vcon_redis = VconRedis()
         vcon = vcon_redis.get_vcon(vcon_uuid)
@@ -57,10 +57,7 @@ def save(
         Vcons.insert(**vcon_data).on_conflict(conflict_target=(Vcons.id), update=vcon_data).execute()
 
         db.close()
-        logger.info("Finished the Postgres storage for vCon: %s", vcon_uuid)
-    except Exception as e:
-        logger.error(f"postgres storage plugin: failed to insert vCon: {vcon_uuid}, error: {e} ")
-        raise e
+        logger.info("Finished the Postgres storage")
     finally:
         db.close()
 
@@ -69,7 +66,6 @@ def get(
     vcon_uuid,
     opts=default_options,
 ):
-    # logger.info("Starting the Postgres storage get for vCon: %s", vcon_uuid)
     try:
         # Connect to Postgres
         db = PostgresqlExtDatabase(
@@ -99,7 +95,7 @@ def get(
             vcon = None
 
         return vcon.vcon_json if vcon else None
-    except Exception as e:
-        logger.error(f"Postgres storage plugin: failed to get vCon: {vcon_uuid}, error: {e} ")
+    except Exception:
+        logger.error("Postgres storage plugin: failed to get vCon")
     finally:
         db.close()

@@ -1,15 +1,18 @@
+import io
 import json
 import logging
 import logging.config
 import signal
+import sys
 from functools import partial
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from uuid import UUID
 
 import dotenv
 import pytest
 import sentry_sdk
 from fastapi.testclient import TestClient
+from pythonjsonlogger.jsonlogger import JsonFormatter
 from sentry_sdk.transport import Transport
 
 TEL = "+1-202-555-0101"
@@ -37,6 +40,25 @@ def isolate_imports(monkeypatch):
 def _formatted(record, fields):
     formatter = logging.Formatter(" ".join(["%(message)s", *(f"%({field})s" for field in fields)]))
     return formatter.format(record)
+
+
+def _production_stdout():
+    # logging.conf writes JSON to stdout; extras are how safe metadata survives that render.
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(JsonFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    return stream, handler, root
+
+
+def _stdout_events(stream):
+    return [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+
+
+def _assert_canary_absent(rendered):
+    assert not any(value in rendered for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "Traceback"))
 
 
 class SearchRedis:
@@ -313,3 +335,152 @@ def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatc
     assert dependency["logger"] == "test.sentry-privacy"
     output = json.dumps(delivered)
     assert not any(value in output for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "breadcrumbs", '"vars"'))
+
+
+def test_elasticsearch_index_failure_omits_canary_from_stdout(monkeypatch, caplog):
+    from storage import elasticsearch as es
+
+    indexed = []
+
+    class FakeElasticsearch:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+
+        def index(self, **kwargs):
+            indexed.append(kwargs)
+            raise RuntimeError(PRIVATE_ERROR)
+
+    vcon = SimpleNamespace(
+        to_dict=lambda: {
+            "uuid": MATCH_ID,
+            "dialog": [{"start": "2024-01-02T03:04:05.000Z", "body": PRIVATE_ERROR}],
+            "parties": [{"tel": TEL, "mailto": EMAIL, "name": NAME}],
+            "attachments": [],
+            "analysis": [],
+        },
+        find_attachment_by_type=lambda _kind: None,
+    )
+    monkeypatch.setattr(es.elasticsearch, "Elasticsearch", FakeElasticsearch)
+    monkeypatch.setattr(es, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon))
+    caplog.set_level(logging.INFO)
+    stream, handler, root = _production_stdout()
+    try:
+        es.save(MATCH_ID, {"cloud_id": PRIVATE_ERROR, "api_key": PRIVATE_ERROR})
+    finally:
+        root.removeHandler(handler)
+
+    assert indexed and any(TEL in str(call["document"]) for call in indexed)
+    rendered = stream.getvalue()
+    failures = [event for event in _stdout_events(stream) if event.get("operation") == "index_part"]
+    assert failures
+    assert all(event["error_type"] == "RuntimeError" for event in failures)
+    assert failures[0]["message"] == "Elasticsearch storage plugin: failed to index part"
+    assert failures[0]["location"]["function"] == "index"
+    assert set(failures[0]["location"]) == {"module", "function", "lineno"}
+    _assert_canary_absent(rendered)
+
+
+class _SpaceAndTimeTable:
+    seen = []
+
+    def __init__(self, *args, **kwargs):
+        self.biscuits = []
+        self.columns = {"UUID": object(), "SUBJECT": object(), "TEL": object(), "MAILTO": object(), "NAME": object()}
+        self.insert = self
+
+    def list_of_dicts(self, **kwargs):
+        type(self).seen.append(kwargs)
+        return False, PRIVATE_ERROR
+
+
+class _SpaceAndTime:
+    def __init__(self, *args, **kwargs):
+        self.user = SimpleNamespace(access_expired=False)
+
+    def authenticate(self):
+        return False, PRIVATE_ERROR
+
+
+def _import_spaceandtime(monkeypatch):
+    # Optional SDK authenticates at import. Monkeypatch restores modules and sys.path.
+    import importlib.util
+    import storage.base as storage_base
+
+    sdk = ModuleType("spaceandtime")
+    sdk.SpaceAndTime = _SpaceAndTime
+    sdk.SXTTable = _SpaceAndTimeTable
+    monkeypatch.setitem(sys.modules, "spaceandtime", sdk)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(storage_base, "_imported_modules", dict(storage_base._imported_modules))
+    spec = importlib.util.find_spec("storage.spaceandtime")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "storage.spaceandtime", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(("vcon_id", "expected_id"), [(MATCH_ID, MATCH_ID), (NAME, None)], ids=["uuid", "non-uuid"])
+def test_worker_dlqs_original_id_when_spaceandtime_save_fails(monkeypatch, caplog, vcon_id, expected_id):
+    import storage.base as storage_base
+    import main as worker
+
+    sxt = _import_spaceandtime(monkeypatch)
+    _SpaceAndTimeTable.seen = []
+    ingress_list = "test_ingress"
+    pushed = []
+    popped = iter([(ingress_list, vcon_id), None])
+    payload = {"uuid": MATCH_ID, "subject": PRIVATE_ERROR, "tel": TEL, "mailto": EMAIL, "name": NAME}
+    config = {
+        "chains": {
+            "test_chain": {
+                "ingress_lists": [ingress_list],
+                "links": [],
+                "storages": ["spaceandtime"],
+            }
+        },
+        "links": {},
+        "storages": {"spaceandtime": {"module": "storage.spaceandtime"}},
+    }
+
+    def blpop(_lists, timeout):
+        item = next(popped)
+        if item is None:
+            worker.shutdown_requested = True
+        return item
+
+    monkeypatch.setattr(sxt, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: payload))
+    monkeypatch.setattr(worker, "shutdown_requested", False)
+    monkeypatch.setattr(worker.follower, "start_followers", lambda: None)
+    monkeypatch.setattr(worker, "get_config", lambda: config)
+    monkeypatch.setattr(storage_base, "get_config", lambda: config)
+    monkeypatch.setattr(
+        worker,
+        "r",
+        SimpleNamespace(blpop=blpop, llen=lambda _: 0, lpush=lambda *args: pushed.append(args)),
+    )
+    caplog.set_level(logging.INFO)
+    stream, handler, root = _production_stdout()
+    try:
+        with pytest.raises(Exception) as raised:
+            sxt.save(vcon_id)
+        assert type(raised.value) is Exception
+        assert str(raised.value) == PRIVATE_ERROR
+        worker.main()
+    finally:
+        root.removeHandler(handler)
+
+    assert _SpaceAndTimeTable.seen
+    assert PRIVATE_ERROR in str(_SpaceAndTimeTable.seen)
+    assert pushed == [(worker.get_ingress_list_dlq_name(ingress_list), vcon_id)]
+    rendered = stream.getvalue()
+    [failure] = [event for event in _stdout_events(stream) if event.get("message") == "vCon worker failed"]
+    assert failure["phase"] == "storage"
+    assert failure["component"] == "spaceandtime"
+    assert failure["error_type"] == "Exception"
+    assert failure["action"] == "dlq"
+    assert failure["vcon_id"] == expected_id
+    assert failure["chain"] == "test_chain"
+    assert failure["ingress_list"] == ingress_list
+    assert failure["frames"][-1]["function"] == "save"
+    assert all(set(frame) == {"module", "function", "lineno"} for frame in failure["frames"])
+    _assert_canary_absent(rendered)
