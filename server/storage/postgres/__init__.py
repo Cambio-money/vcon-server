@@ -1,3 +1,4 @@
+from lib.error_tracking import log_vcon_id
 from lib.logging_utils import init_logger
 from server.lib.vcon_redis import VconRedis
 from playhouse.postgres_ext import PostgresqlExtDatabase, BinaryJSONField
@@ -17,7 +18,9 @@ def save(
     vcon_uuid,
     opts=default_options,
 ):
-    logger.info("Starting the Postgres storage")
+    logger.info(
+        "Starting the Postgres storage for vCon: %s", log_vcon_id(vcon_uuid), extra={"vcon_id": log_vcon_id(vcon_uuid)}
+    )
     try:
         vcon_redis = VconRedis()
         vcon = vcon_redis.get_vcon(vcon_uuid)
@@ -57,7 +60,11 @@ def save(
         Vcons.insert(**vcon_data).on_conflict(conflict_target=(Vcons.id), update=vcon_data).execute()
 
         db.close()
-        logger.info("Finished the Postgres storage")
+        logger.info(
+            "Finished the Postgres storage for vCon: %s",
+            log_vcon_id(vcon_uuid),
+            extra={"vcon_id": log_vcon_id(vcon_uuid)},
+        )
     finally:
         db.close()
 
@@ -96,6 +103,10 @@ def get(
 
         return vcon.vcon_json if vcon else None
     except Exception as e:
-        logger.error("Postgres storage plugin: failed to get vCon", extra={"error_type": type(e).__name__})
+        logger.error(
+            "Postgres storage plugin: failed to get vCon: %s",
+            log_vcon_id(vcon_uuid),
+            extra={"vcon_id": log_vcon_id(vcon_uuid), "error_type": type(e).__name__},
+        )
     finally:
         db.close()

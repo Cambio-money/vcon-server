@@ -385,7 +385,8 @@ def test_elasticsearch_index_failure_omits_canary_from_stdout(monkeypatch, caplo
     failures = [event for event in _stdout_events(stream) if event.get("operation") == "index_part"]
     assert failures
     assert all(event["error_type"] == "RuntimeError" for event in failures)
-    assert failures[0]["message"] == "Elasticsearch storage plugin: failed to index part"
+    assert failures[0]["message"] == f"Elasticsearch storage plugin: failed to index part for vCon: {MATCH_ID}"
+    assert all(event["vcon_id"] == MATCH_ID for event in failures)
     assert failures[0]["location"]["function"] == "index"
     assert set(failures[0]["location"]) == {"module", "function", "lineno"}
     _assert_canary_absent(rendered)
@@ -517,13 +518,16 @@ def test_log_vcon_id_keeps_only_uuids():
 
 def test_deepgram_and_storage_logs_carry_vcon_id_only(monkeypatch, caplog):
     import storage.base as storage_base
+
     deepgram = _import_deepgram(monkeypatch)
     vcon = SimpleNamespace(
         uuid=MATCH_ID,
         analysis=[],
         dialog=[{"type": "recording", "url": "https://example.invalid/" + NAME, "duration": 1}],
     )
-    monkeypatch.setattr(deepgram, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon, store_vcon=lambda _v: None))
+    monkeypatch.setattr(
+        deepgram, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon, store_vcon=lambda _v: None)
+    )
     caplog.set_level(logging.INFO)
     deepgram.run(MATCH_ID, "deepgram")
 
@@ -540,7 +544,11 @@ def test_deepgram_and_storage_logs_carry_vcon_id_only(monkeypatch, caplog):
 
 def test_deepgram_does_not_log_non_uuid_id(monkeypatch, caplog):
     deepgram = _import_deepgram(monkeypatch)
-    monkeypatch.setattr(deepgram, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: SimpleNamespace(dialog=[]), store_vcon=lambda _v: None))
+    monkeypatch.setattr(
+        deepgram,
+        "VconRedis",
+        lambda: SimpleNamespace(get_vcon=lambda _id: SimpleNamespace(dialog=[]), store_vcon=lambda _v: None),
+    )
     caplog.set_level(logging.INFO)
     deepgram.run(NAME, "deepgram")
     assert NAME not in caplog.text
@@ -565,13 +573,60 @@ def test_get_failures_log_error_type_without_message(monkeypatch, caplog):
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 2
     assert [r.error_type for r in errors] == ["RuntimeError", "RuntimeError"]
+    assert [r.vcon_id for r in errors] == [MATCH_ID, MATCH_ID]
+    assert all(MATCH_ID in r.getMessage() for r in errors)
     _assert_canary_absent(caplog.text)
+
+
+def test_get_failures_drop_free_text_vcon_id(monkeypatch, caplog):
+    from storage import postgres
+
+    monkeypatch.setattr(postgres, "PostgresqlExtDatabase", lambda *_a, **_k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(
+        postgres, "BinaryJSONField", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError(PRIVATE_ERROR))
+    )
+    sxt = _import_spaceandtime(monkeypatch)
+    monkeypatch.setattr(sxt.sxt.user, "access_expired", True)
+    monkeypatch.setattr(sxt.sxt, "authenticate", lambda: (_ for _ in ()).throw(RuntimeError(PRIVATE_ERROR)))
+    caplog.set_level(logging.INFO)
+    free_text = "Pat Lee 555-0100"
+    postgres.get(free_text, {"database": "d", "user": "u", "password": "p", "host": "h", "port": 1})
+    sxt.get(free_text)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.vcon_id for r in errors] == [None, None]
+    assert free_text not in caplog.text
+    _assert_canary_absent(caplog.text)
+
+
+def test_storage_save_logs_carry_vcon_id(monkeypatch, caplog):
+    from storage import postgres
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(
+        postgres,
+        "VconRedis",
+        lambda: SimpleNamespace(get_vcon=lambda _id: (_ for _ in ()).throw(RuntimeError(PRIVATE_ERROR))),
+    )
+    for vcon_id, expected in ((MATCH_ID, MATCH_ID), ("Pat Lee 555-0100", None)):
+        caplog.clear()
+        with pytest.raises(Exception):
+            postgres.save(vcon_id)
+        [start] = [r for r in caplog.records if r.getMessage().startswith("Starting the Postgres storage for vCon")]
+        assert start.vcon_id == expected
+        assert "Pat Lee" not in caplog.text
 
 
 def test_sentry_keeps_tags_server_name_and_content_free_breadcrumbs():
     from lib.error_tracking import _scrub_event
 
-    crumb = {"category": "log", "type": "default", "level": "info", "timestamp": "t", "message": PRIVATE_ERROR, "data": {"b": NAME}}
+    crumb = {
+        "category": "log",
+        "type": "default",
+        "level": "info",
+        "timestamp": "t",
+        "message": PRIVATE_ERROR,
+        "data": {"b": NAME},
+    }
     event = {
         "level": "error",
         "tags": {"env": "test"},

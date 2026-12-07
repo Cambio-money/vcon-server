@@ -1,4 +1,4 @@
-from lib.error_tracking import exception_frames
+from lib.error_tracking import exception_frames, log_vcon_id
 from lib.logging_utils import init_logger
 from server.lib.vcon_redis import VconRedis
 import logging
@@ -37,8 +37,10 @@ def do_vcon_parts_indexing(
     except Exception as e:
         frames = exception_frames(e)
         logger.error(
-            "Elasticsearch storage plugin: failed to index part",
+            "Elasticsearch storage plugin: failed to index part for vCon: %s",
+            log_vcon_id(common_attributes.get("vcon_id")),
             extra={
+                "vcon_id": log_vcon_id(common_attributes.get("vcon_id")),
                 "operation": "index_part",
                 "error_type": type(e).__name__,
                 "location": frames[-1] if frames else None,
@@ -138,8 +140,10 @@ def save(
     except Exception as e:
         frames = exception_frames(e)
         logger.error(
-            "Elasticsearch storage plugin: failed to index save",
+            "Elasticsearch storage plugin: failed to index save for vCon: %s",
+            log_vcon_id(vcon_uuid),
             extra={
+                "vcon_id": log_vcon_id(vcon_uuid),
                 "operation": "index_save",
                 "error_type": type(e).__name__,
                 "location": frames[-1] if frames else None,

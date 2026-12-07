@@ -7,6 +7,7 @@ from spaceandtime import SpaceAndTime, SXTTable   # pip3 install spaceandtime
 # for testing in-place: add parent directories to path to support local imports
 # remove this next line once fully integerated (or not, whatever):
 for i in range(0,4): sys.path.append(str(Path(__file__).parents[i])) 
+from lib.error_tracking import log_vcon_id
 from lib.logging_utils import init_logger  
 from server.lib.vcon_redis import VconRedis
 
@@ -31,7 +32,11 @@ def save(
     vcon_uuid,
     opts=default_options
 ):
-    logger.info("Starting the spaceandtime storage")
+    logger.info(
+        "Starting the spaceandtime storage for vCon: %s",
+        log_vcon_id(vcon_uuid),
+        extra={"vcon_id": log_vcon_id(vcon_uuid)},
+    )
     vcon_redis = VconRedis()
 
     # GET VCON, EITHER REAL FROM REDIS OR FOR TESTING
@@ -61,7 +66,12 @@ def save(
     success, response = tbl.insert.list_of_dicts(list_of_dicts=[dict(vcon)]) # this can insert many rows, if more efficient
 
     # LOG RESULTS:
-    if success: logger.info("Finished the spaceandtime storage")
+    if success:
+        logger.info(
+            "Finished the spaceandtime storage for vCon: %s",
+            log_vcon_id(vcon_uuid),
+            extra={"vcon_id": log_vcon_id(vcon_uuid)},
+        )
     else: raise Exception(response)
 
     return vcon['uuid']
@@ -72,7 +82,11 @@ def get(
     vcon_uuid,
     opts=default_options,
 ):
-    logger.info("Starting the spaceandtime storage get")
+    logger.info(
+        "Starting the spaceandtime storage get for vCon: %s",
+        log_vcon_id(vcon_uuid),
+        extra={"vcon_id": log_vcon_id(vcon_uuid)},
+    )
     try:
 
         # CONNECT TO SPACE AND TIME
@@ -90,7 +104,11 @@ def get(
         return None if response == [] else json.loads(response[0]['VCON_JSON'])
     
     except Exception as e:
-        logger.error("spaceandtime storage plugin: failed to get vCon", extra={"error_type": type(e).__name__})
+        logger.error(
+            "spaceandtime storage plugin: failed to get vCon: %s",
+            log_vcon_id(vcon_uuid),
+            extra={"vcon_id": log_vcon_id(vcon_uuid), "error_type": type(e).__name__},
+        )
 
 
 
