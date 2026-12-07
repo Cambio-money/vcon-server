@@ -242,6 +242,10 @@ def test_worker_failure_has_safe_context_and_preserves_dlq(monkeypatch, caplog, 
 def test_mongo_save_propagates_failures_without_raw_logs(monkeypatch, caplog, bad_date):
     from storage import mongo
 
+    mongo_password = "synthetic-mongo-password"
+    mongo_url = f"mongodb://synthetic-user:{mongo_password}@mongo.example.invalid:27017/"
+    opts = {**mongo.default_options, "url": mongo_url}
+    connections = []
     writes = []
     write_error = RuntimeError(PRIVATE_ERROR)
     date = "2024-01-02T03:04:05.000Z"
@@ -255,16 +259,23 @@ def test_mongo_save_propagates_failures_without_raw_logs(monkeypatch, caplog, ba
         raise write_error
 
     client = {"conserver": {"vcons": SimpleNamespace(update_one=update_one)}}
-    monkeypatch.setattr(mongo.pymongo, "MongoClient", lambda _url: client)
+
+    def connect(url):
+        connections.append(url)
+        return client
+
+    monkeypatch.setattr(mongo.pymongo, "MongoClient", connect)
     monkeypatch.setattr(mongo, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon))
     caplog.set_level(logging.INFO, logger=mongo.__name__)
 
     with pytest.raises(ValueError if bad_date else RuntimeError) as raised:
-        mongo.save(MATCH_ID)
+        mongo.save(MATCH_ID, opts)
 
+    assert connections == [mongo_url]
     assert len(writes) == (0 if bad_date else 1)
     if not bad_date:
         assert raised.value is write_error
+    assert mongo_password not in caplog.text
     assert not any(value in caplog.text for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "Traceback"))
 
 

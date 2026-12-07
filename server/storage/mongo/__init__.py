@@ -42,7 +42,6 @@ def save(
 ):
     logger.info("Starting the mongo storage")
     client = pymongo.MongoClient(opts["url"])
-    logger.info(f"mongo storage plugin: connected to {opts['url']}")
     vcon_redis = VconRedis()
     vcon = vcon_redis.get_vcon(vcon_uuid)
     if vcon is None:
