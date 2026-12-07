@@ -7,10 +7,9 @@ import redis_mgr
 # )
 from lib.logging_utils import init_logger
 from lib.metrics import init_metrics, stats_gauge, stats_count
-from lib.error_tracking import WORKER_FAILURE_MESSAGE, exception_frames, init_error_tracker
+from lib.error_tracking import WORKER_FAILURE_MESSAGE, exception_frames, init_error_tracker, log_vcon_id
 import signal
 from typing import List, TypedDict, Optional
-from uuid import UUID
 from dlq_utils import get_ingress_list_dlq_name
 from config import get_config
 from storage.base import Storage
@@ -55,13 +54,6 @@ imported_modules = {}
 r = redis_mgr.get_client()
 
 
-def _log_vcon_id(value: str) -> str | None:
-    try:
-        return str(UUID(value))
-    except (ValueError, AttributeError, TypeError):
-        return None
-
-
 def _log_failure(exc: Exception, phase: str, **context):
     logger.error(
         WORKER_FAILURE_MESSAGE,
@@ -75,7 +67,7 @@ class VconChainRequest:
 
     def __init__(self, chain_details: ChainConfig, vcon_id: str):
         self.vcon_id = vcon_id
-        self.log_vcon_id = _log_vcon_id(vcon_id)
+        self.log_vcon_id = log_vcon_id(vcon_id)
         self.chain_details = chain_details
         self.phase = "process"
         self.component = None

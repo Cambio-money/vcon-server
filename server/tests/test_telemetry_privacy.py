@@ -345,7 +345,7 @@ def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatc
     assert other_worker["fingerprint"] == [*worker["fingerprint"][:-1], "fail_other_link"]
     assert dependency["logger"] == "test.sentry-privacy"
     output = json.dumps(delivered)
-    assert not any(value in output for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "breadcrumbs", '"vars"'))
+    assert not any(value in output for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, '"vars"'))
 
 
 def test_elasticsearch_index_failure_omits_canary_from_stdout(monkeypatch, caplog):
@@ -495,3 +495,82 @@ def test_worker_dlqs_original_id_when_spaceandtime_save_fails(monkeypatch, caplo
     assert failure["frames"][-1]["function"] == "save"
     assert all(set(frame) == {"module", "function", "lineno"} for frame in failure["frames"])
     _assert_canary_absent(rendered)
+
+
+def _import_deepgram(monkeypatch):
+    # Earlier tests can leave plugin dirs on sys.path, where links/deepgram shadows the SDK.
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not p.endswith(("/links", "/storage"))])
+    monkeypatch.delitem(sys.modules, "links.deepgram", raising=False)
+    from links import deepgram
+
+    return deepgram
+
+
+def test_log_vcon_id_keeps_only_uuids():
+    from lib.error_tracking import log_vcon_id
+
+    assert log_vcon_id(MATCH_ID) == MATCH_ID
+    assert log_vcon_id(NAME) is None
+    assert log_vcon_id(None) is None
+
+
+def test_deepgram_and_storage_logs_carry_vcon_id_only(monkeypatch, caplog):
+    import storage.base as storage_base
+    deepgram = _import_deepgram(monkeypatch)
+    vcon = SimpleNamespace(
+        uuid=MATCH_ID,
+        analysis=[],
+        dialog=[{"type": "recording", "url": "https://example.invalid/" + NAME, "duration": 1}],
+    )
+    monkeypatch.setattr(deepgram, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: vcon, store_vcon=lambda _v: None))
+    caplog.set_level(logging.INFO)
+    deepgram.run(MATCH_ID, "deepgram")
+
+    storage_base.log_metrics(lambda self, vcon_id: None)(SimpleNamespace(storage_name="s", module_name="m"), MATCH_ID)
+    text = caplog.text
+    assert text.count(MATCH_ID) >= 4
+    _assert_canary_absent(text)
+    assert NAME not in text
+
+
+def test_deepgram_does_not_log_non_uuid_id(monkeypatch, caplog):
+    deepgram = _import_deepgram(monkeypatch)
+    monkeypatch.setattr(deepgram, "VconRedis", lambda: SimpleNamespace(get_vcon=lambda _id: SimpleNamespace(dialog=[]), store_vcon=lambda _v: None))
+    caplog.set_level(logging.INFO)
+    deepgram.run(NAME, "deepgram")
+    assert NAME not in caplog.text
+
+
+def test_get_failures_log_error_type_without_message(monkeypatch, caplog):
+    from storage import postgres
+
+    # The fake database is not a peewee Database, so model setup raises inside get()'s try.
+    monkeypatch.setattr(postgres, "PostgresqlExtDatabase", lambda *_a, **_k: SimpleNamespace(close=lambda: None))
+    sxt = _import_spaceandtime(monkeypatch)
+    monkeypatch.setattr(sxt.sxt.user, "access_expired", True)
+    caplog.set_level(logging.INFO)
+    opts = {"database": "d", "user": "u", "password": "p", "host": "h", "port": 1}
+    postgres.get(MATCH_ID, opts)
+    sxt.get(MATCH_ID)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2
+    assert errors[0].error_type and errors[1].error_type == "Exception"
+    _assert_canary_absent(caplog.text)
+
+
+def test_sentry_keeps_tags_server_name_and_content_free_breadcrumbs():
+    from lib.error_tracking import _scrub_event
+
+    crumb = {"category": "log", "type": "default", "level": "info", "timestamp": "t", "message": PRIVATE_ERROR, "data": {"b": NAME}}
+    event = {
+        "level": "error",
+        "tags": {"env": "test"},
+        "server_name": "host-1",
+        "breadcrumbs": {"values": [crumb]},
+        "logentry": {"message": PRIVATE_ERROR},
+    }
+    out = _scrub_event(event, {})
+    assert out["tags"] == {"env": "test"}
+    assert out["server_name"] == "host-1"
+    assert out["breadcrumbs"]["values"] == [{"category": "log", "type": "default", "level": "info", "timestamp": "t"}]
+    assert not any(value in json.dumps(out) for value in (PRIVATE_ERROR, NAME))

@@ -95,7 +95,7 @@ def get(
             vcon = None
 
         return vcon.vcon_json if vcon else None
-    except Exception:
-        logger.error("Postgres storage plugin: failed to get vCon")
+    except Exception as e:
+        logger.error("Postgres storage plugin: failed to get vCon", extra={"error_type": type(e).__name__})
     finally:
         db.close()

@@ -1,6 +1,7 @@
 import logging
 import os
 from collections import deque
+from uuid import UUID
 
 import sentry_sdk
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -16,6 +17,14 @@ WORKER_FAILURE_FIELDS = (
     "component",
     "action",
 )
+
+
+def log_vcon_id(value):
+    """vCon IDs are random UUIDs and safe to log; anything else may be customer content."""
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
 
 
 def exception_frames(exc):
@@ -37,12 +46,23 @@ def exception_frames(exc):
 
 def _scrub_event(event, hint):
     # Sentry can also capture errors from a dependency before the worker catches them.
-    # Build a fresh event so no rendered log message, breadcrumb, or exception value is copied.
+    # Build a fresh event so no rendered log message, breadcrumb text, or exception value is copied.
     safe_event = {
         key: event[key]
-        for key in ("event_id", "timestamp", "platform", "level", "environment", "release", "dist", "logger")
+        for key in (
+            "event_id", "timestamp", "platform", "level", "environment", "release", "dist", "logger",
+            "tags", "server_name",
+        )
         if key in event
     }
+    # Breadcrumb message/data can hold raw log text, so keep only the shape of each crumb.
+    if crumbs := event.get("breadcrumbs", {}).get("values"):
+        safe_event["breadcrumbs"] = {
+            "values": [
+                {key: crumb[key] for key in ("category", "type", "level", "timestamp") if key in crumb}
+                for crumb in crumbs
+            ]
+        }
     record = hint.get("log_record")
     if record is not None and record.msg == WORKER_FAILURE_MESSAGE:
         safe_event["logentry"] = {"message": WORKER_FAILURE_MESSAGE}
@@ -76,12 +96,11 @@ def init_sentry():
         environment=os.environ["ENV"],
         integrations=[
             LoggingIntegration(
-                level=None,
+                level=logging.INFO,  # breadcrumbs only; _scrub_event drops their text
                 event_level=logging.ERROR,
             )
         ],
         before_send=_scrub_event,
-        max_breadcrumbs=0,
         include_local_variables=False,
         send_default_pii=False,
         traces_sample_rate=0,  # adjust the sample rate in production as needed

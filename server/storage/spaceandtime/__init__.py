@@ -89,8 +89,8 @@ def get(
         # looks like the postgres plugin returns only the 'vcon_json' column, so we will too:
         return None if response == [] else json.loads(response[0]['VCON_JSON'])
     
-    except Exception:
-        logger.error("spaceandtime storage plugin: failed to get vCon")
+    except Exception as e:
+        logger.error("spaceandtime storage plugin: failed to get vCon", extra={"error_type": type(e).__name__})
 
 
 

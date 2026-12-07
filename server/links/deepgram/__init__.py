@@ -1,4 +1,5 @@
 from typing import Optional
+from lib.error_tracking import log_vcon_id
 from lib.logging_utils import init_logger
 from deepgram import DeepgramClient, PrerecordedOptions
 from tenacity import (
@@ -65,27 +66,28 @@ def run(
     merged_opts.update(opts)
     opts = merged_opts
 
-    logger.info("Starting deepgram plugin")
+    vid = log_vcon_id(vcon_uuid)
+    logger.info("Starting deepgram plugin for vCon: %s", vid)
 
     vcon_redis = VconRedis()
     vCon = vcon_redis.get_vcon(vcon_uuid)
 
     for index, dialog in enumerate(vCon.dialog):
         if dialog["type"] != "recording":
-            logger.info("deepgram plugin: skipping non-recording dialog %s", index)
+            logger.info("deepgram plugin: skipping non-recording dialog %s in vCon: %s", index, vid)
             continue
 
         if not dialog["url"]:
-            logger.info("deepgram plugin: skipping no URL dialog %s", index)
+            logger.info("deepgram plugin: skipping no URL dialog %s in vCon: %s", index, vid)
             continue
 
         if dialog["duration"] < opts["minimum_duration"]:
-            logger.info("Skipping short recording dialog %s", index)
+            logger.info("Skipping short recording dialog %s in vCon: %s", index, vid)
             continue
 
         # See if it was already transcibed
         if get_transcription(vCon, index):
-            logger.info("Dialog %s already transcribed", index)
+            logger.info("Dialog %s already transcribed on vCon: %s", index, vid)
             continue
 
         dg_client = DeepgramClient(opts["DEEPGRAM_KEY"])
@@ -98,7 +100,7 @@ def run(
         stats_gauge("conserver.link.deepgram.transcription_time", time.time() - start)
 
         if not result:
-            logger.warning("No transcription generated")
+            logger.warning("No transcription generated for vCon %s", vid)
             stats_count("conserver.link.deepgram.transcription_failures")
             break
 
@@ -107,11 +109,11 @@ def run(
 
         # If the confidence is too low, don't store the transcript since it probably garbage
         if result["confidence"] < 0.5:
-            logger.warning("Low confidence result: %s", result["confidence"])
+            logger.warning("Low confidence result for vCon %s: %s", vid, result["confidence"])
             stats_count("conserver.link.deepgram.transcription_failures")
             break
 
-        logger.info("Transcribed vCon")
+        logger.info("Transcribed vCon: %s", vid)
 
         vendor_schema = {}
         # Remove credentials from vendor_schema
@@ -131,5 +133,5 @@ def run(
     # Forward the vcon_uuid down the chain.
     # If you want the vCon processing to stop (if you are filtering them out, for instance)
     # send None
-    logger.info("Finished deepgram plugin")
+    logger.info("Finished deepgram plugin for vCon: %s", vid)
     return vcon_uuid

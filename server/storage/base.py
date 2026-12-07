@@ -3,6 +3,7 @@ import types
 import time
 from typing import Optional
 
+from lib.error_tracking import log_vcon_id
 from lib.logging_utils import init_logger
 from config import get_config
 
@@ -19,18 +20,20 @@ def log_metrics(func):
     def wrapper(self, vcon_id):
         started = time.time()
         logger.info(
-            "Running storage %s module %s %s",
+            "Running storage %s module %s %s for vCon: %s",
             self.storage_name,
             self.module_name,
             func.__name__,
+            log_vcon_id(vcon_id),
         )
         result = func(self, vcon_id)
         storage_processing_time = round(time.time() - started, 3)
         logger.info(
-            "Finished storage %s module %s %s in %s seconds.",
+            "Finished storage %s module %s %s for vCon: %s in %s seconds.",
             self.storage_name,
             self.module_name,
             func.__name__,
+            log_vcon_id(vcon_id),
             storage_processing_time,
             extra={"storage_processing_time": storage_processing_time},
         )
