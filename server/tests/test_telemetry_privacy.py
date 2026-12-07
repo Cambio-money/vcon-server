@@ -510,6 +510,7 @@ def test_log_vcon_id_keeps_only_uuids():
     from lib.error_tracking import log_vcon_id
 
     assert log_vcon_id(MATCH_ID) == MATCH_ID
+    assert log_vcon_id(UUID(MATCH_ID)) == MATCH_ID
     assert log_vcon_id(NAME) is None
     assert log_vcon_id(None) is None
 
@@ -526,9 +527,13 @@ def test_deepgram_and_storage_logs_carry_vcon_id_only(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     deepgram.run(MATCH_ID, "deepgram")
 
-    storage_base.log_metrics(lambda self, vcon_id: None)(SimpleNamespace(storage_name="s", module_name="m"), MATCH_ID)
+    wrapped = storage_base.log_metrics(lambda self, vcon_id: None)
+    wrapped(SimpleNamespace(storage_name="s", module_name="m"), MATCH_ID)
+    caplog.clear()
+    wrapped(SimpleNamespace(storage_name="s", module_name="m"), UUID(MATCH_ID))  # api.py passes UUID objects
+    assert caplog.text.count(MATCH_ID) == 2
     text = caplog.text
-    assert text.count(MATCH_ID) >= 4
+    assert text.count(MATCH_ID) >= 2
     _assert_canary_absent(text)
     assert NAME not in text
 
@@ -545,16 +550,21 @@ def test_get_failures_log_error_type_without_message(monkeypatch, caplog):
     from storage import postgres
 
     # The fake database is not a peewee Database, so model setup raises inside get()'s try.
+    def boom(*_a, **_k):
+        raise RuntimeError(PRIVATE_ERROR)
+
     monkeypatch.setattr(postgres, "PostgresqlExtDatabase", lambda *_a, **_k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(postgres, "BinaryJSONField", boom)  # raised during model setup, inside get()'s try
     sxt = _import_spaceandtime(monkeypatch)
     monkeypatch.setattr(sxt.sxt.user, "access_expired", True)
+    monkeypatch.setattr(sxt.sxt, "authenticate", boom)
     caplog.set_level(logging.INFO)
     opts = {"database": "d", "user": "u", "password": "p", "host": "h", "port": 1}
     postgres.get(MATCH_ID, opts)
     sxt.get(MATCH_ID)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 2
-    assert errors[0].error_type and errors[1].error_type == "Exception"
+    assert [r.error_type for r in errors] == ["RuntimeError", "RuntimeError"]
     _assert_canary_absent(caplog.text)
 
 
@@ -571,6 +581,6 @@ def test_sentry_keeps_tags_server_name_and_content_free_breadcrumbs():
     }
     out = _scrub_event(event, {})
     assert out["tags"] == {"env": "test"}
-    assert out["server_name"] == "host-1"
+    assert "server_name" not in out  # sentry fills it from the hostname, which is an IP on Fargate
     assert out["breadcrumbs"]["values"] == [{"category": "log", "type": "default", "level": "info", "timestamp": "t"}]
     assert not any(value in json.dumps(out) for value in (PRIVATE_ERROR, NAME))

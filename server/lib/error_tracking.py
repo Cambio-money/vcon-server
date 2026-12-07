@@ -22,7 +22,7 @@ WORKER_FAILURE_FIELDS = (
 def log_vcon_id(value):
     """vCon IDs are random UUIDs and safe to log; anything else may be customer content."""
     try:
-        return str(UUID(value))
+        return str(UUID(str(value)))
     except (ValueError, AttributeError, TypeError):
         return None
 
@@ -51,7 +51,7 @@ def _scrub_event(event, hint):
         key: event[key]
         for key in (
             "event_id", "timestamp", "platform", "level", "environment", "release", "dist", "logger",
-            "tags", "server_name",
+            "tags",
         )
         if key in event
     }
