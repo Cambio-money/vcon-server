@@ -100,15 +100,15 @@ class VconChainRequest:
         stats_count("conserver.main_loop.count_vcons_processed")
 
     def _wrap_up(self):
-        # If the module wants to forward the vCon, check if it is the last link in the chain
-        # If it is, then we need to put it in the outbound queue
-        for egress_list in self.chain_details.get("egress_lists", []):
-            self.phase, self.component = "egress", egress_list
-            r.lpush(egress_list, self.vcon_id)
-
+        # Store before egress. A storage failure is retried from the dead-letter
+        # queue; publishing first would put the same vCon on egress again.
         for storage_name in self.chain_details.get("storages", []):
             self.phase, self.component = "storage", storage_name
             self._process_storage(storage_name)
+
+        for egress_list in self.chain_details.get("egress_lists", []):
+            self.phase, self.component = "egress", egress_list
+            r.lpush(egress_list, self.vcon_id)
 
         self.phase, self.component = "wrap_up", None
         logger.info(

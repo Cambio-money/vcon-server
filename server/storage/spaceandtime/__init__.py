@@ -10,6 +10,7 @@ for i in range(0,4): sys.path.append(str(Path(__file__).parents[i]))
 from lib.error_tracking import log_vcon_id
 from lib.logging_utils import init_logger  
 from server.lib.vcon_redis import VconRedis
+from vcon import Vcon
 
 
 # Probably merge these Envars into one of the existing config files
@@ -39,15 +40,19 @@ def save(
     )
     vcon_redis = VconRedis()
 
-    # GET VCON, EITHER REAL FROM REDIS OR FOR TESTING
+    # GET VCON, EITHER REAL FROM REDIS OR FOR TESTING.
+    # Redis returns a Vcon, not a dict — same attribute access as the other adapters.
     if vcon_uuid == 'test': # generate a test record:
-        vcon = {"uuid": uuid6.uuid6(),
-                "vcon": "test",
-                "created_at": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                "subject": "test",
-                "vcon_json": json.dumps(opts) }
+        vcon = Vcon({
+            "uuid": str(uuid6.uuid6()),
+            "vcon": "test",
+            "created_at": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            "subject": "test",
+        })
     else:
         vcon = vcon_redis.get_vcon(vcon_uuid)
+        if vcon is None:
+            raise ValueError("vCon not found in Redis")
 
     # ENSURE CONNECTION TO SPACE AND TIME IS STILL VALID:
     if sxt.user.access_expired:
@@ -57,13 +62,21 @@ def save(
     tbl = SXTTable(name=SXT_VCON_TABLENAME, SpaceAndTime_parent=sxt) # inherit user/logging/etc. from sxt object
     tbl.biscuits.append(SXT_VCON_TABLE_WRITE_BISCUIT)
 
+    row = {
+        "uuid": vcon.uuid,
+        "vcon": vcon.vcon,
+        "created_at": vcon.created_at,
+        "subject": vcon.subject,
+        "vcon_json": vcon.dumps(),
+    }
+
     # MAKE SURE VCON IS WELL FORMED:
-    for col in vcon.keys():
+    for col in row.keys():
         if col.upper() not in tbl.columns.keys():
             raise Exception(f"VCON object doesn't have a corresponding column in table:{SXT_VCON_TABLENAME}, column:{str(col).upper()}")
 
     # INSERT ROW INTO SPACE AND TIME
-    success, response = tbl.insert.list_of_dicts(list_of_dicts=[dict(vcon)]) # this can insert many rows, if more efficient
+    success, response = tbl.insert.list_of_dicts(list_of_dicts=[row]) # this can insert many rows, if more efficient
 
     # LOG RESULTS:
     if success:
@@ -74,7 +87,7 @@ def save(
         )
     else: raise Exception(response)
 
-    return vcon['uuid']
+    return vcon.uuid
 
 
 

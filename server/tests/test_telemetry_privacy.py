@@ -397,7 +397,13 @@ class _SpaceAndTimeTable:
 
     def __init__(self, *args, **kwargs):
         self.biscuits = []
-        self.columns = {"UUID": object(), "SUBJECT": object(), "TEL": object(), "MAILTO": object(), "NAME": object()}
+        self.columns = {
+            "UUID": object(),
+            "VCON": object(),
+            "CREATED_AT": object(),
+            "SUBJECT": object(),
+            "VCON_JSON": object(),
+        }
         self.insert = self
 
     def list_of_dicts(self, **kwargs):
@@ -436,12 +442,23 @@ def test_worker_dlqs_original_id_when_spaceandtime_save_fails(monkeypatch, caplo
     import storage.base as storage_base
     import main as worker
 
+    from vcon import Vcon
+
     sxt = _import_spaceandtime(monkeypatch)
     _SpaceAndTimeTable.seen = []
     ingress_list = "test_ingress"
     pushed = []
     popped = iter([(ingress_list, vcon_id), None])
-    payload = {"uuid": MATCH_ID, "subject": PRIVATE_ERROR, "tel": TEL, "mailto": EMAIL, "name": NAME}
+    # Real Vcon: save() reads attributes, and the body must still stay out of logs.
+    payload = Vcon(
+        {
+            "uuid": MATCH_ID,
+            "vcon": "0.0.1",
+            "created_at": "2024-01-02T03:04:05.000+00:00",
+            "subject": PRIVATE_ERROR,
+            "parties": [{"tel": TEL, "mailto": EMAIL, "name": NAME}],
+        }
+    )
     config = {
         "chains": {
             "test_chain": {
