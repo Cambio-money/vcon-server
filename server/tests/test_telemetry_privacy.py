@@ -349,6 +349,10 @@ def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatc
 
 
 def test_elasticsearch_index_failure_omits_canary_from_stdout(monkeypatch, caplog):
+    # Plugin dirs left on sys.path make the storage plugin shadow the real elasticsearch SDK.
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not p.endswith(("/links", "/storage"))])
+    monkeypatch.delitem(sys.modules, "elasticsearch", raising=False)
+    monkeypatch.delitem(sys.modules, "storage.elasticsearch", raising=False)
     from storage import elasticsearch as es
 
     indexed = []
