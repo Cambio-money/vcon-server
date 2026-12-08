@@ -9,11 +9,9 @@ from tenacity import (
 )  # for exponential backoff
 from server.lib.vcon_redis import VconRedis
 import json
-from lib.error_tracking import init_error_tracker
 from lib.metrics import init_metrics, stats_gauge, stats_count
 import time
 
-init_error_tracker()
 init_metrics()
 logger = init_logger(__name__)
 

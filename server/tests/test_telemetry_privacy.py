@@ -4,16 +4,13 @@ import logging
 import logging.config
 import signal
 import sys
-from functools import partial
 from types import ModuleType, SimpleNamespace
 from uuid import UUID
 
 import dotenv
 import pytest
-import sentry_sdk
 from fastapi.testclient import TestClient
 from pythonjsonlogger.jsonlogger import JsonFormatter
-from sentry_sdk.transport import Transport
 
 TEL = "+1-202-555-0101"
 EMAIL = "fake-member@example.invalid"
@@ -29,7 +26,6 @@ def isolate_imports(monkeypatch):
     monkeypatch.setattr(logging.config, "fileConfig", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(signal, "signal", lambda *_args, **_kwargs: None)
-    monkeypatch.delenv("SENTRY_DSN", raising=False)
     monkeypatch.delenv("DD_API_KEY", raising=False)
     monkeypatch.delenv("VCON_STORAGE", raising=False)
     monkeypatch.delenv("CONSERVER_API_TOKEN", raising=False)
@@ -277,75 +273,6 @@ def test_mongo_save_propagates_failures_without_raw_logs(monkeypatch, caplog, ba
         assert raised.value is write_error
     assert mongo_password not in caplog.text
     assert not any(value in caplog.text for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, "Traceback"))
-
-
-def test_sentry_preserves_diagnostics_without_raw_event_or_breadcrumb(monkeypatch):
-    from lib import error_tracking
-
-    delivered = []
-
-    class MemoryTransport(Transport):
-        def capture_event(self, event):
-            delivered.append(event)
-
-        def capture_envelope(self, envelope):
-            if event := envelope.get_event():
-                delivered.append(event)
-
-    monkeypatch.setenv("SENTRY_DSN", "https://public@example.invalid/1")
-    monkeypatch.setenv("ENV", "test")
-    options = dict(transport=MemoryTransport(), default_integrations=False)
-    original_init = sentry_sdk.init
-    monkeypatch.setattr(sentry_sdk, "init", partial(original_init, **options))
-
-    def fail_link():
-        raise RuntimeError(PRIVATE_ERROR)
-
-    def fail_other_link():
-        raise RuntimeError(PRIVATE_ERROR)
-
-    scope = sentry_sdk.get_global_scope()
-    previous_client = scope.client
-    error_tracking.init_sentry()
-    try:
-        assert sentry_sdk.get_client().options["traces_sample_rate"] == 0
-        sentry_sdk.add_breadcrumb(message=PRIVATE_ERROR, data={"body": PRIVATE_ERROR})
-        logger = logging.getLogger("test.sentry-privacy")
-        for fail in (fail_link, fail_other_link):
-            try:
-                fail()
-            except RuntimeError as exc:
-                if fail is fail_link:
-                    sentry_sdk.capture_exception(exc)
-                logger.error(
-                    error_tracking.WORKER_FAILURE_MESSAGE,
-                    extra={
-                        "phase": "link",
-                        "error_type": type(exc).__name__,
-                        "frames": error_tracking.exception_frames(exc),
-                    },
-                )
-        logger.error("Upstream error: %s", PRIVATE_ERROR, extra={"response": PRIVATE_ERROR})
-    finally:
-        scope.client.close()
-        scope.set_client(previous_client)
-
-    exception, worker, other_worker, dependency = delivered
-    frame = exception["exception"]["values"][0]["stacktrace"]["frames"][-1]
-    assert frame["function"] == "fail_link"
-    assert worker["extra"]["error_type"] == "RuntimeError"
-    assert worker["extra"]["phase"] == "link"
-    assert worker["fingerprint"] == [
-        error_tracking.WORKER_FAILURE_MESSAGE,
-        "link",
-        "RuntimeError",
-        __name__,
-        "fail_link",
-    ]
-    assert other_worker["fingerprint"] == [*worker["fingerprint"][:-1], "fail_other_link"]
-    assert dependency["logger"] == "test.sentry-privacy"
-    output = json.dumps(delivered)
-    assert not any(value in output for value in (TEL, EMAIL, NAME, PRIVATE_ERROR, '"vars"'))
 
 
 def test_elasticsearch_index_failure_omits_canary_from_stdout(monkeypatch, caplog):
@@ -635,28 +562,3 @@ def test_storage_save_logs_carry_vcon_id(monkeypatch, caplog):
         [start] = [r for r in caplog.records if r.getMessage().startswith("Starting the Postgres storage for vCon")]
         assert start.vcon_id == expected
         assert "Pat Lee" not in caplog.text
-
-
-def test_sentry_keeps_tags_server_name_and_content_free_breadcrumbs():
-    from lib.error_tracking import _scrub_event
-
-    crumb = {
-        "category": "log",
-        "type": "default",
-        "level": "info",
-        "timestamp": "t",
-        "message": PRIVATE_ERROR,
-        "data": {"b": NAME},
-    }
-    event = {
-        "level": "error",
-        "tags": {"env": "test"},
-        "server_name": "host-1",
-        "breadcrumbs": {"values": [crumb]},
-        "logentry": {"message": PRIVATE_ERROR},
-    }
-    out = _scrub_event(event, {})
-    assert out["tags"] == {"env": "test"}
-    assert "server_name" not in out  # sentry fills it from the hostname, which is an IP on Fargate
-    assert out["breadcrumbs"]["values"] == [{"category": "log", "type": "default", "level": "info", "timestamp": "t"}]
-    assert not any(value in json.dumps(out) for value in (PRIVATE_ERROR, NAME))

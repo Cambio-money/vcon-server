@@ -7,7 +7,7 @@ import redis_mgr
 # )
 from lib.logging_utils import init_logger
 from lib.metrics import init_metrics, stats_gauge, stats_count
-from lib.error_tracking import WORKER_FAILURE_MESSAGE, exception_frames, init_error_tracker, log_vcon_id
+from lib.error_tracking import WORKER_FAILURE_MESSAGE, exception_frames, log_vcon_id
 import signal
 from typing import List, TypedDict, Optional
 from dlq_utils import get_ingress_list_dlq_name
@@ -45,7 +45,6 @@ def signal_handler(signum, frame):
 # Register the signal handler for SIGTERM
 signal.signal(signal.SIGTERM, signal_handler)
 
-init_error_tracker()
 init_metrics()
 logger = init_logger(__name__)
 imported_modules = {}

@@ -84,7 +84,6 @@ def test_spaceandtime_save_uses_real_vcon(monkeypatch):
 
 
 def test_storage_failure_then_reprocess_publishes_egress_at_most_once(monkeypatch):
-    monkeypatch.delenv("SENTRY_DSN", raising=False)
     monkeypatch.delenv("DD_API_KEY", raising=False)
     monkeypatch.setattr(signal, "signal", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(logging.config, "fileConfig", lambda *_args, **_kwargs: None)
