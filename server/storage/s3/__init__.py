@@ -17,10 +17,11 @@ def save(
     try:
         vcon_redis = VconRedis()
         vcon = vcon_redis.get_vcon(vcon_uuid)
+        # Without keys in the options, boto3 uses the task role.
         s3 = boto3.client(
             "s3",
-            aws_access_key_id=opts["aws_access_key_id"],
-            aws_secret_access_key=opts["aws_secret_access_key"],
+            aws_access_key_id=opts.get("aws_access_key_id"),
+            aws_secret_access_key=opts.get("aws_secret_access_key"),
         )
 
         s3_path = opts.get("s3_path")

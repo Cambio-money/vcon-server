@@ -42,6 +42,7 @@ storages:
     module: storage.postgres
     options:
       user: thomashowe
+      # A value that is exactly ${NAME} is read from that environment variable; keep real credentials out of this file.
       password: postgres
       host: localhost
       port: '5432'
